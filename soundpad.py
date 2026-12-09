@@ -3,17 +3,66 @@ import numpy as np
 import sounddevice as sd
 import soundfile as sf
 from PySide6.QtCore import Qt, QObject, QTimer, QSize
-from PySide6.QtGui import QIcon, QFont
+from PySide6.QtGui import QIcon, QFont, QAction
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QGridLayout, QPushButton,
     QFileDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
     QSlider, QMessageBox, QScrollArea, QInputDialog, QMenu, QFrame,
     QDialog, QTabWidget, QTableWidget, QTableWidgetItem,
-    QHeaderView, QAbstractItemView
+    QHeaderView, QAbstractItemView, QSystemTrayIcon,
+    QCheckBox
 )
 from pynput import keyboard
 
 CONFIG_FILE = "soundpad_config.json"
+APP_NAME = "My SoundPad"
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+def get_app_dir():
+    """Папка для профиля и звуков — Documents\\MySoundPad."""
+    docs = os.path.join(os.path.expanduser("~"), "Documents")
+    app_dir = os.path.join(docs, "MySoundPad")
+    os.makedirs(app_dir, exist_ok=True)
+    os.makedirs(os.path.join(app_dir, "Sounds"), exist_ok=True)
+    return app_dir
+
+def config_path():
+    return os.path.join(get_app_dir(), CONFIG_FILE)
+
+def set_autostart(enable):
+    """Включает/выключает автозапуск через реестр Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE)
+        if enable:
+            exe = sys.executable
+            if getattr(sys, "frozen", False):  # собранный exe
+                cmd = f'"{exe}"'
+            else:
+                cmd = f'"{exe}" "{os.path.abspath(__file__)}"'
+            winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, cmd)
+        else:
+            try:
+                winreg.DeleteValue(key, APP_NAME)
+            except FileNotFoundError:
+                pass
+        winreg.CloseKey(key)
+    except Exception:
+        pass
+
+def is_autostart_enabled():
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_READ)
+        val, _ = winreg.QueryValueEx(key, APP_NAME)
+        winreg.CloseKey(key)
+        return bool(val)
+    except Exception:
+        return False
 
 THEMES = {
     "midnight": {
@@ -305,6 +354,7 @@ class GlassTile(QWidget):
         self.engine = engine
         self.path = path
         self.hotkey = hotkey
+        self.volume = 1.0
         self.setObjectName("Glass")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setMinimumSize(170, 92)
@@ -338,7 +388,7 @@ class GlassTile(QWidget):
             self.lbl_hint.setText("⚠ файл не найден")
             self._choose_file()
             return
-        self.engine.play_file(self.path)
+        self.engine.play_file(self.path, volume=self.volume)
 
     def _menu(self, global_pos):
         m = QMenu(self)
@@ -350,6 +400,7 @@ class GlassTile(QWidget):
         a_file = m.addAction("Выбрать звук...")
         a_rename = m.addAction("Переименовать...")
         a_key = m.addAction("Горячая клавиша...")
+        a_vol = m.addAction("Громкость...")
         m.addSeparator()
         a_del = m.addAction("Удалить")
         a_del.setProperty("danger", True)
@@ -360,6 +411,8 @@ class GlassTile(QWidget):
             self._rename()
         elif act == a_key:
             self._set_key()
+        elif act == a_vol:
+            self._set_volume()
         elif act == a_del:
             self.parent.remove_tile(self)
 
@@ -383,8 +436,19 @@ class GlassTile(QWidget):
             self.lbl_hint.setText(f"⌨ {self.hotkey}")
             self.parent.save_config()
 
+    def _set_volume(self):
+        if not self.path:
+            self._choose_file()
+        perc = int(self.volume * 100)
+        val, ok = QInputDialog.getInt(self, "Громкость", "Процент громкости:", perc, 1, 200, 5)
+        if ok:
+            self.volume = max(0.0, val / 100.0)
+            self.lbl_hint.setText(f"{val}%")
+            self.parent.save_config()
+
     def to_dict(self):
-        return {"label": self.lbl_title.text(), "path": self.path, "hotkey": self.hotkey}
+        return {"label": self.lbl_title.text(), "path": self.path,
+                "hotkey": self.hotkey, "volume": self.volume}
 
 class SettingsDialog(QDialog):
     def __init__(self, parent, engine):
@@ -418,6 +482,18 @@ class SettingsDialog(QDialog):
         al.addWidget(hint)
         al.addStretch()
         tabs.addTab(app_tab, "Внешний вид")
+
+        gen_tab = QWidget()
+        gl = QVBoxLayout(gen_tab)
+        self.chk_autostart = QCheckBox("Запускать My SoundPad при включении Windows")
+        self.chk_autostart.setChecked(is_autostart_enabled())
+        gl.addWidget(self.chk_autostart)
+        h2 = QLabel("При закрытии программа сворачивается в трей и продолжает работать (горячие клавиши активны). Выход — через меню иконки в трее.")
+        h2.setObjectName("Hint")
+        h2.setWordWrap(True)
+        gl.addWidget(h2)
+        gl.addStretch()
+        tabs.addTab(gen_tab, "Общее")
 
         dev_tab = QWidget()
         dl = QVBoxLayout(dev_tab)
@@ -550,6 +626,7 @@ class SettingsDialog(QDialog):
         if idx is not None:
             self.parent.current_out_idx = idx
             self.engine.set_device(idx)
+        set_autostart(self.chk_autostart.isChecked())
         self.parent.save_config()
         self.accept()
 
@@ -565,6 +642,8 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(base))
         self.engine = AudioEngine()
         self.buttons = []
+        self.tray = None
+        self.autostart = False
 
         self.theme = "midnight"
         self.current_out_idx = None
@@ -580,11 +659,46 @@ class MainWindow(QMainWindow):
         self._load_config()
         self.apply_theme()
         self._rebuild_grid()
+        self._setup_tray()
 
     def _resource_path(self, name):
         if hasattr(sys, "_MEIPASS"):
             return os.path.join(sys._MEIPASS, name)
         return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+
+    def _setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon = QIcon(self._resource_path("icon.png"))
+        self.tray = QSystemTrayIcon(icon, self)
+        self.tray.setToolTip("My SoundPad")
+        menu = QMenu()
+        act_show = menu.addAction("Показать / Скрыть")
+        act_show.triggered.connect(self.toggle_window)
+        act_stop = menu.addAction("Стоп")
+        act_stop.triggered.connect(self.engine.stop_all)
+        menu.addSeparator()
+        act_quit = menu.addAction("Выход")
+        act_quit.triggered.connect(self._quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self.tray.show()
+
+    def toggle_window(self):
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+    def _on_tray_activated(self, reason):
+        if reason == QSystemTrayIcon.Trigger:  # клик по иконке
+            self.toggle_window()
+
+    def _quit_app(self):
+        self.tray = None
+        self.close()
 
     def _build_ui(self):
         central = QWidget(); central.setObjectName("Central")
@@ -741,7 +855,7 @@ class MainWindow(QMainWindow):
             for b in self.buttons:
                 if b.hotkey and b.hotkey == name:
                     if b.path:
-                        self.engine.play_file(b.path)
+                        self.engine.play_file(b.path, volume=b.volume)
                     return
         self.listener = keyboard.Listener(on_press=on_press)
         self.listener.daemon = True
@@ -760,19 +874,24 @@ class MainWindow(QMainWindow):
                 "theme": self.theme
             }
         }
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        with open(config_path(), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         if not quiet:
-            self.status.setText(f"Сохранено: {CONFIG_FILE}")
+            self.status.setText(f"Сохранено: {config_path()}")
 
     def _load_config(self):
-        if not os.path.exists(self._resource_path(CONFIG_FILE)):
-            if not os.path.exists(CONFIG_FILE):
+        cfg_path = config_path()
+        if not os.path.exists(cfg_path):
+            # миграция со старого места рядом с exe, если есть
+            legacy = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), CONFIG_FILE)
+            if os.path.exists(legacy):
+                try:
+                    os.replace(legacy, cfg_path)
+                except Exception:
+                    pass
+            if not os.path.exists(cfg_path):
                 self._rebuild_grid()
                 return
-            cfg_path = CONFIG_FILE
-        else:
-            cfg_path = self._resource_path(CONFIG_FILE)
         try:
             with open(cfg_path, encoding="utf-8") as f: data = json.load(f)
             if isinstance(data, list):
@@ -805,6 +924,7 @@ class MainWindow(QMainWindow):
                 if hk and hk.startswith("Key."):
                     hk = hk.replace("Key.", "")
                 tile.hotkey = hk
+                tile.volume = float(item.get("volume", 1.0) or 1.0)
                 if hk:
                     tile.lbl_hint.setText(f"⌨ {hk}")
                 self.buttons.append(tile)
@@ -813,6 +933,12 @@ class MainWindow(QMainWindow):
             print("Ошибка загрузки конфига:", e)
 
     def closeEvent(self, e):
+        if self.tray is not None and e.spontaneous():
+            # клик по крестику → сворачиваем в трей
+            e.ignore()
+            self.hide()
+            self.save_config(quiet=True)
+            return
         self.save_config(quiet=True)
         self.engine.stop()
         try: self.listener.stop()
