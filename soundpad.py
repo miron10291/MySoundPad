@@ -579,6 +579,7 @@ class MainWindow(QMainWindow):
         self._start_hotkeys()
         self._load_config()
         self.apply_theme()
+        self._rebuild_grid()
 
     def _resource_path(self, name):
         if hasattr(sys, "_MEIPASS"):
@@ -766,7 +767,9 @@ class MainWindow(QMainWindow):
 
     def _load_config(self):
         if not os.path.exists(self._resource_path(CONFIG_FILE)):
-            if not os.path.exists(CONFIG_FILE): return
+            if not os.path.exists(CONFIG_FILE):
+                self._rebuild_grid()
+                return
             cfg_path = CONFIG_FILE
         else:
             cfg_path = self._resource_path(CONFIG_FILE)
