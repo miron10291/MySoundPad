@@ -2,7 +2,7 @@ import sys, os, json, threading
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
-from PySide6.QtCore import Qt, QObject, QTimer
+from PySide6.QtCore import Qt, QObject, QTimer, QSize
 from PySide6.QtGui import QIcon, QFont
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QGridLayout, QPushButton,
@@ -15,84 +15,159 @@ from pynput import keyboard
 
 CONFIG_FILE = "soundpad_config.json"
 
-DARK_QSS = """
-QMainWindow, QWidget#Central { background: #1a1b23; }
-QLabel { color: #c9cbd6; font-size: 13px; font-weight: 500; }
-QPushButton { color: #c9cbd6; }
-QComboBox {
-    background: #262834; color: #eaeaea; border: 1px solid #35384a;
-    border-radius: 8px; padding: 6px 10px; min-height: 26px;
+THEMES = {
+    "midnight": {
+        "name": "Полночь (сине-зелёный)",
+        "bg1": "#0e1a1e", "bg2": "#0b3b36",
+        "panel": "rgba(255,255,255,0.05)", "panel_border": "rgba(255,255,255,0.10)",
+        "text": "#e6f2f0", "text_dim": "#94b5b1",
+        "accent": "#2dd4bf", "accent_hover": "#5eead4", "accent2": "#38bdf8",
+        "danger": "#f87171",
+        "glass": "rgba(255,255,255,0.09)", "glass_border": "rgba(255,255,255,0.42)",
+        "glass_text": "#ffffff", "tile_border": "rgba(255,255,255,0.40)",
+    },
+    "ocean": {
+        "name": "Океан (синий)",
+        "bg1": "#0a1226", "bg2": "#0e7490",
+        "panel": "rgba(255,255,255,0.05)", "panel_border": "rgba(255,255,255,0.10)",
+        "text": "#e3eef7", "text_dim": "#8fb0c8",
+        "accent": "#38bdf8", "accent_hover": "#7dd3fc", "accent2": "#818cf8",
+        "danger": "#f87171",
+        "glass": "rgba(255,255,255,0.09)", "glass_border": "rgba(255,255,255,0.42)",
+        "glass_text": "#ffffff", "tile_border": "rgba(255,255,255,0.40)",
+    },
+    "light": {
+        "name": "Светлая",
+        "bg1": "#eef6fb", "bg2": "#cfe8ef",
+        "panel": "rgba(255,255,255,0.55)", "panel_border": "rgba(30,64,90,0.12)",
+        "text": "#0f2030", "text_dim": "#5d7488",
+        "accent": "#0ea5e9", "accent_hover": "#38bdf8", "accent2": "#6366f1",
+        "danger": "#dc2626",
+        "glass": "rgba(255,255,255,0.6)", "glass_border": "rgba(30,64,90,0.15)",
+        "glass_text": "#0f2030", "tile_border": "rgba(30,64,90,0.35)",
+    },
 }
-QComboBox QAbstractItemView {
-    background: #262834; color: #eaeaea;
-    selection-background-color: #5865f2;
-}
-QSlider::groove:horizontal { height: 6px; background: #262834; border-radius: 3px; }
-QSlider::sub-page:horizontal {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #5865f2, stop:1 #8b5cf6);
+
+def build_app_qss(t):
+    return f"""
+QMainWindow, QWidget#Central {{
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {t['bg1']}, stop:1 {t['bg2']});
+}}
+QLabel {{ color: {t['text']}; font-size: 13px; font-weight: 500; }}
+QLabel#Sub {{ color: {t['text_dim']}; font-size: 12px; font-weight: 400; }}
+QPushButton#Tool {{
+    background: {t['panel']}; color: {t['text']};
+    border: 1px solid {t['panel_border']}; border-radius: 10px;
+    padding: 8px 16px; font-size: 13px; font-weight: 600;
+}}
+QPushButton#Tool:hover {{ border-color: {t['accent']}; color: {t['accent_hover']}; }}
+QPushButton#Stop {{
+    background: {t['danger']}; color: white; border: none; border-radius: 10px;
+    padding: 8px 18px; font-weight: 700;
+}}
+QPushButton#Stop:hover {{ background: #fca5a5; }}
+QPushButton#Pause {{
+    background: {t['panel']}; color: {t['text']}; border: 1px solid {t['panel_border']};
+    border-radius: 10px; padding: 8px 18px; font-weight: 700;
+}}
+QPushButton#Pause:hover {{ border-color: {t['accent']}; }}
+QPushButton#PauseActive {{
+    background: {t['accent']}; color: #06120f; border: none;
+    border-radius: 10px; padding: 8px 18px; font-weight: 700;
+}}
+QScrollArea {{ border: none; background: transparent; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
+QScrollBar::handle:vertical {{ background: {t['panel_border']}; border-radius: 5px; min-height: 24px; }}
+QScrollBar::handle:vertical:hover {{ background: {t['accent']}; }}
+QComboBox {{
+    background: {t['panel']}; color: {t['text']}; border: 1px solid {t['panel_border']};
+    border-radius: 10px; padding: 6px 12px; min-height: 24px;
+}}
+QComboBox QAbstractItemView {{
+    background: {t['accent2']}; color: #ffffff;
+    selection-background-color: {t['accent']}; selection-color: #06120f;
+}}
+QSlider::groove:horizontal {{ height: 6px; background: {t['panel_border']}; border-radius: 3px; }}
+QSlider::sub-page:horizontal {{
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {t['accent']}, stop:1 {t['accent2']});
     border-radius: 3px;
-}
-QSlider::handle:horizontal {
-    background: #eaeaea; width: 16px; height: 16px;
+}}
+QSlider::handle:horizontal {{
+    background: #ffffff; width: 16px; height: 16px;
     margin: -6px 0; border-radius: 8px;
-}
-QPushButton#Tool {
-    background: #262834; color: #c9cbd6;
-    border: 1px solid #35384a; border-radius: 8px;
-    padding: 8px 14px; font-size: 13px;
-}
-QPushButton#Tool:hover { background: #2f3242; border-color: #5865f2; color: #fff; }
-QPushButton#Stop {
-    background: #ef4444; color: white; border: none; border-radius: 8px;
-    padding: 8px 16px; font-weight: 600;
-}
-QPushButton#Pause {
-    background: #262834; color: #c9cbd6; border: 1px solid #35384a;
-    border-radius: 8px; padding: 8px 16px; font-weight: 600;
-}
-QPushButton#PauseActive {
-    background: #5865f2; color: white; border: none;
-    border-radius: 8px; padding: 8px 16px; font-weight: 600;
-}
-QScrollArea { border: none; background: transparent; }
-QScrollBar:vertical { background: #1a1b23; width: 10px; margin: 0; }
-QScrollBar::handle:vertical { background: #35384a; border-radius: 5px; min-height: 24px; }
+}}
+QPushButton#AddTile {{
+    background: {t['glass']}; color: {t['accent_hover']};
+    border: 1px dashed {t['accent']}; border-radius: 18px;
+    font-size: 30px; font-weight: 300;
+}}
+QPushButton#AddTile:hover {{ background: {t['accent']}; color: #06120f; border-style: solid; }}
+QToolTip {{
+    background: {t['accent2']}; color: #ffffff; border: 1px solid {t['panel_border']}; padding: 6px;
+}}
 """
 
-SOUND_BTN_QSS = """
-QPushButton {
-    background: #262834; color: #e6e8f0; border: 1px solid #35384a;
-    border-radius: 12px; font-size: 14px; font-weight: 600;
-    padding: 10px 8px; text-align: center;
-}
-QPushButton:hover { background: #2f3242; border-color: #5865f2; color: #ffffff; }
-QPushButton:pressed { background: #5865f2; border-color: #8b5cf6; color: #ffffff; }
+def build_glass_qss(t):
+    return f"""
+QWidget#Glass {{
+    background: {t['glass']};
+    border: 2px dashed {t['tile_border']};
+    border-radius: 18px;
+}}
+QWidget#Glass:hover {{
+    background: {t['glass']};
+    border: 2px solid {t['accent']};
+}}
+QWidget#Glass:pressed {{ background: {t['accent2']}; border-color: {t['accent2']}; }}
+QLabel#GT {{
+    color: {t['glass_text']}; font-size: 15px; font-weight: 800;
+    background: transparent;
+}}
+QLabel#GH {{
+    color: {t['text_dim']}; font-size: 11px; font-weight: 700;
+    background: transparent;
+}}
+QWidget#Glass:hover QLabel#GH {{ color: {t['accent_hover']}; }}
 """
 
-LIGHT_QSS = """
-QDialog { background: #f0f0f0; color: #000000; }
-QLabel { color: #000000; font-size: 12px; font-weight: 500; }
-QTabWidget::pane { border: 1px solid #cccccc; background: #f0f0f0; }
+SETT_QSS = """
+QDialog { background: #f2f5f8; }
+QLabel { color: #15232e; font-size: 13px; font-weight: 600; }
+QLabel#Hint { color: #667885; font-size: 12px; font-weight: 400; }
+QTabWidget::pane { border: 1px solid #d7dee4; background: #ffffff; border-radius: 8px; top: -1px; }
 QTabBar::tab {
-    background: #e0e0e0; color: #000000; padding: 6px 12px;
-    border: 1px solid #cccccc; border-bottom: none;
+    background: #e6ecf1; color: #33414d; padding: 8px 18px;
+    border: 1px solid #d7dee4; border-bottom: none; border-top-left-radius: 8px; border-top-right-radius: 8px;
+    margin-right: 2px; font-weight: 600;
 }
-QTabBar::tab:selected { background: #ffffff; }
-QListWidget, QTableWidget {
-    background: #ffffff; color: #000000; border: 1px solid #cccccc;
-    gridline-color: #e0e0e0;
+QTabBar::tab:selected { background: #ffffff; color: #0ea5e9; }
+QTableWidget {
+    background: #ffffff; color: #15232e; border: 1px solid #d7dee4;
+    gridline-color: #e6ebef; border-radius: 6px;
 }
+QTableWidget::item:hover { background: #d9edf8; }
+QTableWidget::item:selected { background: #b8e3f5; color: #06283d; }
+QTableWidget::item { padding: 6px; }
 QHeaderView::section {
-    background: #e0e0e0; color: #000000; padding: 4px; border: 1px solid #cccccc;
+    background: #eef2f6; color: #33414d; padding: 6px; border: 1px solid #d7dee4; font-weight: 700;
 }
+QLineEdit { background: #ffffff; border: 1px solid #ccd5dc; border-radius: 6px; padding: 6px; }
+QGroupBox {
+    border: 1px solid #d7dee4; border-radius: 8px; margin-top: 12px; font-weight: 700; color: #33414d;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; }
 QPushButton {
-    background: #e1e1e1; color: #000000; border: 1px solid #adadad;
-    border-radius: 4px; padding: 4px 12px;
+    background: #e3e9ee; color: #15232e; border: 1px solid #ccd5dc;
+    border-radius: 8px; padding: 7px 14px; font-weight: 600;
 }
-QPushButton:hover { background: #e5f1fb; border-color: #0078d7; }
+QPushButton:hover { background: #dbe7f1; border-color: #0ea5e9; color: #0369a1; }
+QPushButton#Primary { background: #0ea5e9; color: #ffffff; border: none; }
+QPushButton#Primary:hover { background: #38bdf8; color: #ffffff; }
+QPushButton#Danger { background: #fdecec; color: #b91c1c; border: 1px solid #f5c2c2; }
+QPushButton#Danger:hover { background: #b91c1c; color: #fff; }
 QComboBox {
-    background: #ffffff; color: #000000; border: 1px solid #cccccc;
-    padding: 4px; border-radius: 2px;
+    background: #ffffff; color: #15232e; border: 1px solid #ccd5dc;
+    border-radius: 6px; padding: 6px; min-height: 20px;
 }
 """
 
@@ -130,7 +205,6 @@ class AudioEngine(QObject):
         return np.interp(idx, np.arange(len(data)), data)
 
     def play_file(self, path, volume=1.0):
-        self.stop_all() 
         try:
             data, sr = sf.read(path, dtype="float32", always_2d=True)
         except Exception as e:
@@ -141,7 +215,8 @@ class AudioEngine(QObject):
         elif data.shape[1] > 2:
             data = data[:, :2]
         with self.lock:
-            self.active.append({"data": data, "pos": 0, "volume": volume})
+            self.active = [s for s in self.active if s.get("file") != path]
+            self.active.append({"file": path, "data": data, "pos": 0, "volume": volume})
 
     def stop_all(self):
         with self.lock: self.active.clear()
@@ -178,25 +253,138 @@ class KeyGrabberDialog(QDialog):
     def __init__(self, parent, title):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setStyleSheet(LIGHT_QSS)
-        self.setFixedSize(350, 100)
+        self.setStyleSheet(
+            "QDialog{background:#16222c;}"
+            "QLabel{color:#eaf2f7;font-weight:600;}")
+        self.setFixedSize(360, 130)
         self.result_key = None
         layout = QVBoxLayout(self)
         self.lbl = QLabel("Нажмите нужную клавишу...")
         self.lbl.setAlignment(Qt.AlignCenter)
+        self.lbl.setStyleSheet("font-size:14px;color:#8397a6;")
         layout.addWidget(self.lbl)
-        
-        self.listener = keyboard.Listener(on_press=self._on_press)
+        self.lbl_key = QLabel()
+        self.lbl_key.setAlignment(Qt.AlignCenter)
+        self.lbl_key.setStyleSheet(
+            "font-size:26px;font-weight:800;color:#22c1f5;"
+            "border:2px solid #22c1f5;border-radius:10px;padding:8px;")
+        self.lbl_key.hide()
+        layout.addWidget(self.lbl_key)
+        self.lbl_hint = QLabel("Отпустите клавишу — она применится автоматически")
+        self.lbl_hint.setAlignment(Qt.AlignCenter)
+        self.lbl_hint.setStyleSheet("font-size:11px;color:#667e8d;")
+        layout.addWidget(self.lbl_hint)
+
+        self.listener = keyboard.Listener(on_press=self._on_press, on_release=self._on_release)
         self.listener.start()
+        self._locked = False
 
     def _on_press(self, key):
+        if self._locked: return
         self.result_key = get_key_name(key)
-        QTimer.singleShot(0, self.accept)
+        self.lbl.setText("Клавиша захвачена:")
+        self.lbl_key.setText(self.result_key.upper())
+        self.lbl_key.show()
+        self.lbl_hint.setText("Отпустите клавишу")
+        return False
+
+    def _on_release(self, key):
+        if self._locked: return
+        self._locked = True
+        QTimer.singleShot(250, self.accept)
         return False
 
     def closeEvent(self, event):
         self.listener.stop()
         super().closeEvent(event)
+
+class GlassTile(QWidget):
+    def __init__(self, parent, engine, label, path=None, hotkey=None):
+        super().__init__()
+        self.parent = parent
+        self.engine = engine
+        self.path = path
+        self.hotkey = hotkey
+        self.setObjectName("Glass")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setMinimumSize(170, 92)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(4)
+        self.lbl_title = QLabel(label)
+        self.lbl_title.setObjectName("GT")
+        self.lbl_title.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.lbl_title)
+        self.lbl_hint = QLabel()
+        self.lbl_hint.setObjectName("GH")
+        self.lbl_hint.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.lbl_hint)
+        if self.hotkey:
+            self.lbl_hint.setText(f"⌨ {self.hotkey}")
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.play()
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        self._menu(event.globalPos())
+
+    def play(self):
+        if not self.path:
+            self.lbl_hint.setText("ПКМ → выбрать звук")
+            return
+        if not os.path.exists(self.path):
+            self.lbl_hint.setText("⚠ файл не найден")
+            self._choose_file()
+            return
+        self.engine.play_file(self.path)
+
+    def _menu(self, global_pos):
+        m = QMenu(self)
+        m.setStyleSheet(
+            "QMenu{background:#1c2730;color:#ecf2f6;border:1px solid #2f3d48;border-radius:8px;padding:6px;}"
+            "QMenu::item{padding:7px 24px;border-radius:6px;}"
+            "QMenu::item:selected{background:#0ea5e9;} "
+            "QMenu::separator{height:1px;background:#2f3d48;margin:4px 6px;}")
+        a_file = m.addAction("Выбрать звук...")
+        a_rename = m.addAction("Переименовать...")
+        a_key = m.addAction("Горячая клавиша...")
+        m.addSeparator()
+        a_del = m.addAction("Удалить")
+        a_del.setProperty("danger", True)
+        act = m.exec(global_pos)
+        if act == a_file:
+            self._choose_file()
+        elif act == a_rename:
+            self._rename()
+        elif act == a_key:
+            self._set_key()
+        elif act == a_del:
+            self.parent.remove_tile(self)
+
+    def _choose_file(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Звук", "", "Аудио (*.wav *.mp3 *.flac *.ogg *.m4a)")
+        if f:
+            self.path = f
+            self.lbl_title.setText(os.path.basename(f)[:22])
+            self.parent.status.setText(f"Звук назначен: {os.path.basename(f)}")
+
+    def _rename(self):
+        n, ok = QInputDialog.getText(self, "Имя", "Название:", text=self.lbl_title.text())
+        if ok and n:
+            self.lbl_title.setText(n)
+
+    def _set_key(self):
+        dlg = KeyGrabberDialog(self, f"Клавиша для '{self.lbl_title.text()}'")
+        dlg.exec()
+        if dlg.result_key:
+            self.hotkey = dlg.result_key
+            self.lbl_hint.setText(f"⌨ {self.hotkey}")
+            self.parent.save_config()
+
+    def to_dict(self):
+        return {"label": self.lbl_title.text(), "path": self.path, "hotkey": self.hotkey}
 
 class SettingsDialog(QDialog):
     def __init__(self, parent, engine):
@@ -204,17 +392,36 @@ class SettingsDialog(QDialog):
         self.parent = parent
         self.engine = engine
         self.setWindowTitle("Настройки")
-        self.resize(700, 550)
-        self.setStyleSheet(LIGHT_QSS)
+        self.resize(720, 560)
+        self.setStyleSheet(SETT_QSS)
         self._build_ui()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
+
         tabs = QTabWidget()
-        
+
+        app_tab = QWidget()
+        al = QVBoxLayout(app_tab)
+        al.addWidget(QLabel("Тема оформления"))
+        self.theme_combo = QComboBox()
+        for key, t in THEMES.items():
+            self.theme_combo.addItem(t["name"], key)
+        idx = self.theme_combo.findData(self.parent.theme)
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+        self.theme_combo.currentIndexChanged.connect(self._change_theme)
+        al.addWidget(self.theme_combo)
+        hint = QLabel("Изменяется сразу. Стеклянные плитки адаптируются под тему.")
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        al.addWidget(hint)
+        al.addStretch()
+        tabs.addTab(app_tab, "Внешний вид")
+
         dev_tab = QWidget()
         dl = QVBoxLayout(dev_tab)
-        dl.addWidget(QLabel("Устройство воспроизведения:"))
+        dl.addWidget(QLabel("Устройство воспроизведения"))
         self.out_combo = QComboBox()
         for i, d in enumerate(sd.query_devices()):
             if d["max_output_channels"] > 0:
@@ -222,60 +429,77 @@ class SettingsDialog(QDialog):
                 if i == self.parent.current_out_idx:
                     self.out_combo.setCurrentIndex(self.out_combo.count() - 1)
         dl.addWidget(self.out_combo)
-        
         self.lbl_out = QLabel(f"Выбрано: {self.out_combo.currentText()}")
-        self.lbl_out.setStyleSheet("color: #5865f2; font-weight: bold;")
+        self.lbl_out.setStyleSheet("color:#0ea5e9; font-weight:bold;")
         dl.addWidget(self.lbl_out)
         self.out_combo.currentIndexChanged.connect(
             lambda: self.lbl_out.setText(f"Выбрано: {self.out_combo.currentText()}"))
-        
-        lbl_hint = QLabel("⚠️ Звук идет в колонки. Для передачи в Discord нужен виртуальный кабель.")
-        lbl_hint.setStyleSheet("color: #d9534f; font-size: 11px;")
-        lbl_hint.setWordWrap(True)
-        dl.addWidget(lbl_hint)
+        h = QLabel("Для передачи звука в Discord выберите виртуальный аудиокабель (VB-Audio Cable).")
+        h.setObjectName("Hint")
+        h.setWordWrap(True)
+        dl.addWidget(h)
+        dl.addStretch()
         tabs.addTab(dev_tab, "Устройства")
 
         hk_tab = QWidget()
         hl = QVBoxLayout(hk_tab)
-        
-        hl.addWidget(QLabel("Специальные горячие клавиши:"))
+        hl.addWidget(QLabel("Специальные горячие клавиши"))
         self.hk_table = QTableWidget(0, 2)
         self.hk_table.setHorizontalHeaderLabels(["Действие", "Клавиша"])
         self.hk_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.hk_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.hk_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.hk_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.hk_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.hk_table.setFocusPolicy(Qt.NoFocus)
+        self.hk_table.verticalHeader().setVisible(False)
+        self.hk_table.setMouseTracking(True)
+        self.hk_table.cellClicked.connect(self._clicked_special_hk)
         hl.addWidget(self.hk_table)
-        
-        btn_set_hk = QPushButton("Задать клавишу")
-        btn_set_hk.clicked.connect(self._set_special_hotkey)
-        hl.addWidget(btn_set_hk)
-        
-        hl.addSpacing(15)
-        hl.addWidget(QLabel("Клавиши для кнопок со звуками:"))
+
+        hl.addSpacing(12)
+        hl.addWidget(QLabel("Клавиши для плиток со звуками"))
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["Кнопка", "Клавиша"])
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMouseTracking(True)
+        self.table.cellClicked.connect(self._clicked_tile_hk)
         hl.addWidget(self.table)
-        
-        btn_edit = QPushButton("Изменить клавишу кнопки")
-        btn_edit.clicked.connect(self._edit_button_hotkey)
-        hl.addWidget(btn_edit)
-        
+
+        hint = QLabel("Наведите курсор на строку и кликните — появится окно «Нажмите клавишу», затем нажмите её на клавиатуре.")
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        hl.addWidget(hint)
+        hl.addStretch()
         tabs.addTab(hk_tab, "Горячие клавиши")
-        layout.addWidget(tabs)
+
+        layout.addWidget(tabs, 1)
 
         bottom = QHBoxLayout()
         bottom.addStretch()
         btn_ok = QPushButton("OK")
+        btn_ok.setObjectName("Primary")
         btn_ok.clicked.connect(self._save_settings)
         btn_cancel = QPushButton("Отмена")
         btn_cancel.clicked.connect(self.reject)
-        bottom.addWidget(btn_ok)
         bottom.addWidget(btn_cancel)
+        bottom.addWidget(btn_ok)
         layout.addLayout(bottom)
-        
+
         self._update_hk_table()
         self._refresh_table()
+
+    def _change_theme(self, idx):
+        key = self.theme_combo.itemData(idx)
+        self.parent.theme = key
+        self.parent.apply_theme()
+        self.parent.save_config(quiet=True)
 
     def _update_hk_table(self):
         p = self.parent
@@ -294,12 +518,12 @@ class SettingsDialog(QDialog):
     def _refresh_table(self):
         self.table.setRowCount(len(self.parent.buttons))
         for i, b in enumerate(self.parent.buttons):
-            self.table.setItem(i, 0, QTableWidgetItem(b.text()))
+            self.table.setItem(i, 0, QTableWidgetItem(b.lbl_title.text()))
             self.table.setItem(i, 1, QTableWidgetItem(b.hotkey or "—"))
 
-    def _set_special_hotkey(self):
+    def _clicked_special_hk(self, row, col):
+        if row < 0 or row >= self.hk_table.rowCount(): return
         row = self.hk_table.currentRow()
-        if row < 0: return
         dlg = KeyGrabberDialog(self, "Нажмите клавишу")
         dlg.exec()
         if dlg.result_key:
@@ -310,14 +534,15 @@ class SettingsDialog(QDialog):
             elif row == 4: self.parent.hotkey_mute = dlg.result_key
             self._update_hk_table()
 
-    def _edit_button_hotkey(self):
+    def _clicked_tile_hk(self, row, col):
         row = self.table.currentRow()
         if row < 0 or row >= len(self.parent.buttons): return
         b = self.parent.buttons[row]
-        dlg = KeyGrabberDialog(self, f"Клавиша для '{b.text()}'")
+        dlg = KeyGrabberDialog(self, f"Клавиша для '{b.lbl_title.text()}'")
         dlg.exec()
         if dlg.result_key:
             b.hotkey = dlg.result_key
+            b.lbl_hint.setText(f"⌨ {b.hotkey}")
             self._refresh_table()
 
     def _save_settings(self):
@@ -325,96 +550,87 @@ class SettingsDialog(QDialog):
         if idx is not None:
             self.parent.current_out_idx = idx
             self.engine.set_device(idx)
-            self.parent._save_config()
+        self.parent.save_config()
         self.accept()
 
-class SoundButton(QPushButton):
-    def __init__(self, label, engine, path=None, hotkey=None):
-        super().__init__(label)
-        self.engine = engine
-        self.path = path
-        self.hotkey = hotkey
-        self.setMinimumHeight(76)
-        self.setStyleSheet(SOUND_BTN_QSS)
-        self.clicked.connect(self.play)
-        self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.customContextMenuRequested.connect(self._menu)
-
-    def play(self):
-        if not self.path:
-            QMessageBox.information(self, "Нет звука", "ПКМ -> Выбрать файл")
-            return
-        self.engine.play_file(self.path)
-
-    def _menu(self, pos):
-        m = QMenu(self)
-        m.setStyleSheet("QMenu { background: #262834; color: white; } QMenu::item:selected { background: #5865f2; }")
-        a1 = m.addAction("Выбрать файл...")
-        a2 = m.addAction("Переименовать...")
-        act = m.exec(self.mapToGlobal(pos))
-        if act == a1:
-            f, _ = QFileDialog.getOpenFileName(self, "Звук", "", "Аудио (*.wav *.mp3 *.flac *.ogg *.m4a)")
-            if f:
-                self.path = f
-                self.setText(os.path.basename(f)[:18])
-        elif act == a2:
-            n, ok = QInputDialog.getText(self, "Имя", "Название:", text=self.text())
-            if ok and n: self.setText(n)
-
-    def to_dict(self):
-        return {"label": self.text(), "path": self.path, "hotkey": self.hotkey}
-
 class MainWindow(QMainWindow):
-    ROWS, COLS = 4, 5
+    COLS = 4
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("My SoundPad")
-        self.resize(1000, 700)
-        if os.path.exists("icon.png"):
-            self.setWindowIcon(QIcon("icon.png"))
+        self.resize(1000, 720)
+        base = self._resource_path("icon.png")
+        if os.path.exists(base):
+            self.setWindowIcon(QIcon(base))
         self.engine = AudioEngine()
         self.buttons = []
-        
+
+        self.theme = "midnight"
         self.current_out_idx = None
         self.hotkey_pause = "f9"
         self.hotkey_stop = "f10"
         self.hotkey_next = "f11"
         self.hotkey_prev = "f12"
         self.hotkey_mute = "f8"
-        
+
         self._build_ui()
         self._populate_devices()
         self._start_hotkeys()
         self._load_config()
+        self.apply_theme()
+
+    def _resource_path(self, name):
+        if hasattr(sys, "_MEIPASS"):
+            return os.path.join(sys._MEIPASS, name)
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
 
     def _build_ui(self):
         central = QWidget(); central.setObjectName("Central")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(16, 16, 16, 16)
+        root.setContentsMargins(18, 18, 18, 14)
+        root.setSpacing(14)
 
         header = QHBoxLayout()
+        title_box = QVBoxLayout()
+        title_box.setSpacing(1)
         title = QLabel("My SoundPad")
-        title.setStyleSheet("color:#ffffff; font-size:20px; font-weight:800;")
-        header.addWidget(title)
+        title.setStyleSheet(f"color:#ffffff; font-size:22px; font-weight:800;")
+        title_box.addWidget(title)
+        sub = QLabel("Звуковая панель с горячими клавишами")
+        sub.setObjectName("Sub")
+        sub.setStyleSheet("color:#9fb8b4; font-size:12px;")
+        title_box.addWidget(sub)
+        header.addLayout(title_box)
         header.addStretch()
-        btn_settings = QPushButton("Настройки")
+        btn_settings = QPushButton("⚙ Настройки")
         btn_settings.setObjectName("Tool")
         btn_settings.clicked.connect(self._open_settings)
         header.addWidget(btn_settings)
         root.addLayout(header)
 
         toolbar = QFrame()
-        toolbar.setStyleSheet("QFrame{background:#20222e; border:1px solid #2b2e3d; border-radius:12px;}")
+        toolbar.setStyleSheet(
+            f"QFrame{{background:{THEMES[self.theme]['panel']};"
+            f"border:1px solid {THEMES[self.theme]['panel_border']};border-radius:14px;}}")
         tb = QHBoxLayout(toolbar)
-        
-        tb.addWidget(QLabel("Громкость:"))
+        tb.setContentsMargins(14, 10, 14, 10)
+        tb.setSpacing(12)
+
+        lbl_vol = QLabel("Громкость")
+        lbl_vol.setObjectName("Sub")
+        tb.addWidget(lbl_vol)
         self.vol = QSlider(Qt.Horizontal)
         self.vol.setRange(0, 100); self.vol.setValue(80)
         self.vol.valueChanged.connect(lambda v: setattr(self.engine, "master_volume", v/100))
         tb.addWidget(self.vol, 1)
-        
+        self.lbl_volval = QLabel("80%")
+        self.lbl_volval.setObjectName("Sub")
+        self.lbl_volval.setMinimumWidth(40)
+        tb.addWidget(self.lbl_volval)
+        self.vol.valueChanged.connect(lambda v: self.lbl_volval.setText(f"{v}%"))
+
         self.btn_pause = QPushButton("Пауза")
         self.btn_pause.setObjectName("Pause")
         self.btn_pause.clicked.connect(self._toggle_pause)
@@ -424,26 +640,68 @@ class MainWindow(QMainWindow):
         btn_stop.setObjectName("Stop")
         btn_stop.clicked.connect(self.engine.stop_all)
         tb.addWidget(btn_stop)
-        
+
         root.addWidget(toolbar)
 
-        scroll = QScrollArea(); scroll.setWidgetResizable(True)
-        gw = QWidget(); gw.setStyleSheet("background: transparent;")
-        self.grid = QGridLayout(gw); self.grid.setSpacing(10)
-        for r in range(self.ROWS):
-            for c in range(self.COLS):
-                self._add_button(r, c, f"Звук {r*self.COLS+c+1}")
-        scroll.setWidget(gw)
-        root.addWidget(scroll, 1)
+        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True)
+        self.gw = QWidget(); self.gw.setStyleSheet("background: transparent;")
+        self.grid = QGridLayout(self.gw); self.grid.setSpacing(12)
+        self.scroll.setWidget(self.gw)
+        root.addWidget(self.scroll, 1)
 
         self.status = QLabel("Готов")
-        self.status.setStyleSheet("color:#6b7080; font-size:12px;")
+        self.status.setObjectName("Sub")
         root.addWidget(self.status)
 
-    def _add_button(self, r, c, label):
-        b = SoundButton(label, self.engine)
-        self.grid.addWidget(b, r, c)
-        self.buttons.append(b)
+    def _rebuild_grid(self):
+        while self.grid.count():
+            item = self.grid.takeAt(0)
+            w = item.widget()
+            if w is not None and w not in self.buttons:
+                w.deleteLater()
+        for i, b in enumerate(self.buttons):
+            r, c = divmod(i, self.COLS)
+            self.grid.addWidget(b, r, c)
+        add_btn = QPushButton("+")
+        add_btn.setObjectName("AddTile")
+        add_btn.setMinimumHeight(92)
+        add_btn.setToolTip("Добавить новый звук")
+        add_btn.clicked.connect(self._add_sound)
+        ri = len(self.buttons)
+        r, c = divmod(ri, self.COLS)
+        self.grid.addWidget(add_btn, r, c)
+        self.grid.setRowStretch(r, 0)
+
+    def _add_sound(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Добавить звук", "", "Аудио (*.wav *.mp3 *.flac *.ogg *.m4a)")
+        if not f: return
+        tile = GlassTile(self, self.engine, os.path.basename(f)[:22], path=f, hotkey=None)
+        self.buttons.append(tile)
+        self._rebuild_grid()
+        self.save_config(quiet=True)
+        self.status.setText(f"Добавлено: {os.path.basename(f)}")
+
+    def remove_tile(self, tile):
+        if tile in self.buttons:
+            self.buttons.remove(tile)
+        self._rebuild_grid()
+        self.save_config(quiet=True)
+        self.status.setText("Плитка удалена")
+
+    def apply_theme(self):
+        t = THEMES.get(self.theme, THEMES["midnight"])
+        self.setStyleSheet(build_app_qss(t))
+        for b in self.buttons:
+            b.setStyleSheet(build_glass_qss(t))
+        central = self.centralWidget()
+        if central:
+            central.setStyleSheet(build_app_qss(t))
+        header_child = None
+        for child in self.findChildren(QLabel):
+            if child.text() == "My SoundPad":
+                child.setStyleSheet("color:#ffffff; font-size:22px; font-weight:800;")
+                header_child = child
+                break
 
     def _populate_devices(self):
         try:
@@ -475,24 +733,20 @@ class MainWindow(QMainWindow):
     def _start_hotkeys(self):
         def on_press(key):
             name = get_key_name(key)
-            
-            # Обработка спец-клавиш через прямой вызов
             if self.hotkey_pause and name == self.hotkey_pause:
                 self._toggle_pause(); return
             if self.hotkey_stop and name == self.hotkey_stop:
                 self.engine.stop_all(); return
-                
-            # Обработка кнопок со звуками
             for b in self.buttons:
                 if b.hotkey and b.hotkey == name:
-                    self.engine.play_file(b.path)
+                    if b.path:
+                        self.engine.play_file(b.path)
                     return
-                    
         self.listener = keyboard.Listener(on_press=on_press)
         self.listener.daemon = True
         self.listener.start()
 
-    def _save_config(self):
+    def save_config(self, quiet=False):
         data = {
             "buttons": [b.to_dict() for b in self.buttons],
             "settings": {
@@ -501,27 +755,37 @@ class MainWindow(QMainWindow):
                 "hotkey_stop": self.hotkey_stop,
                 "hotkey_next": self.hotkey_next,
                 "hotkey_prev": self.hotkey_prev,
-                "hotkey_mute": self.hotkey_mute
+                "hotkey_mute": self.hotkey_mute,
+                "theme": self.theme
             }
         }
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        self.status.setText(f"Сохранено: {CONFIG_FILE}")
+        if not quiet:
+            self.status.setText(f"Сохранено: {CONFIG_FILE}")
 
     def _load_config(self):
-        if not os.path.exists(CONFIG_FILE): return
+        if not os.path.exists(self._resource_path(CONFIG_FILE)):
+            if not os.path.exists(CONFIG_FILE): return
+            cfg_path = CONFIG_FILE
+        else:
+            cfg_path = self._resource_path(CONFIG_FILE)
         try:
-            with open(CONFIG_FILE, encoding="utf-8") as f: data = json.load(f)
-            if isinstance(data, list): buttons_data = data; settings = {}
-            else: buttons_data = data.get("buttons", []); settings = data.get("settings", {})
-                
+            with open(cfg_path, encoding="utf-8") as f: data = json.load(f)
+            if isinstance(data, list):
+                buttons_data = data; settings = {}
+            else:
+                buttons_data = data.get("buttons", []); settings = data.get("settings", {})
+
+            self.theme = settings.get("theme", self.theme)
+            if self.theme not in THEMES: self.theme = "midnight"
             self.current_out_idx = settings.get("current_out_idx", self.current_out_idx)
             self.hotkey_pause = settings.get("hotkey_pause", self.hotkey_pause)
             self.hotkey_stop = settings.get("hotkey_stop", self.hotkey_stop)
             self.hotkey_next = settings.get("hotkey_next", self.hotkey_next)
             self.hotkey_prev = settings.get("hotkey_prev", self.hotkey_prev)
             self.hotkey_mute = settings.get("hotkey_mute", self.hotkey_mute)
-            
+
             for var in ["hotkey_pause", "hotkey_stop", "hotkey_next", "hotkey_prev", "hotkey_mute"]:
                 val = getattr(self, var)
                 if val and val.startswith("Key."):
@@ -530,20 +794,23 @@ class MainWindow(QMainWindow):
             if self.current_out_idx is not None:
                 self.engine.set_device(self.current_out_idx)
 
-            for i, item in enumerate(buttons_data):
-                if i < len(self.buttons):
-                    b = self.buttons[i]
-                    b.setText(item.get("label", b.text()))
-                    b.path = item.get("path")
-                    hk = item.get("hotkey")
-                    if hk and hk.startswith("Key."):
-                        hk = hk.replace("Key.", "")
-                    b.hotkey = hk
+            for item in buttons_data:
+                if item.get("path") is None:
+                    continue
+                tile = GlassTile(self, self.engine, item.get("label", "Звук"), path=item.get("path"))
+                hk = item.get("hotkey")
+                if hk and hk.startswith("Key."):
+                    hk = hk.replace("Key.", "")
+                tile.hotkey = hk
+                if hk:
+                    tile.lbl_hint.setText(f"⌨ {hk}")
+                self.buttons.append(tile)
+            self._rebuild_grid()
         except Exception as e:
             print("Ошибка загрузки конфига:", e)
 
     def closeEvent(self, e):
-        self._save_config()
+        self.save_config(quiet=True)
         self.engine.stop()
         try: self.listener.stop()
         except Exception: pass
@@ -551,7 +818,6 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    app.setStyleSheet(DARK_QSS)
     app.setFont(QFont("Segoe UI", 10))
     w = MainWindow(); w.show()
     sys.exit(app.exec())
